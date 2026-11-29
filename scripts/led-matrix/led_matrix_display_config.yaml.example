@@ -47,6 +47,9 @@ display:
   # Padding / background colour [R, G, B] used by 'fit' and 'center' modes
   background: [0, 0, 0]
 
+  # Uploaded-image auto-clear timeout; 0 disables expiry. API uploads may override it.
+  image_timeout_seconds: 30
+
   # ── Image quality tuning ───────────────────────────────────────────────────
   # Pre-blur applied before downscaling when source is much larger than panel.
   # Smooths fine detail that becomes visual noise on a 64×64 display.
@@ -66,23 +69,25 @@ display:
 spotify:
   # ── Spotify album art ──────────────────────────────────────────────────────
   # 1. Go to https://developer.spotify.com/dashboard and create an app.
-  # 2. Add http://localhost:8888/callback as a Redirect URI in the app settings.
+  # 2. Register an HTTPS callback or an explicit loopback HTTP callback.
   # 3. Paste your Client ID and Client Secret below.
   # 4. Run:  python led_matrix_display.py spotify
-  #    A browser window will open once for you to authorise access.
+  #    The CLI prints an authorization URL; the web UI has per-profile Connect.
   #    The token is cached in cache_path for subsequent runs.
   client_id: "your_client_id_here"
   client_secret: "your_client_secret_here"
   redirect_uri: "http://127.0.0.1:8888/callback"
 
-  poll_interval: 5          # Seconds between "what's playing?" API polls
+  poll_interval: 15         # Active polling; minimum effective value is 15s
+  idle_poll_interval: 30    # Idle polling; minimum effective value is 30s
+  watch_account: "all"     # all, renan, or wife
 
   # ── Named accounts ─────────────────────────────────────────────────────────
   # Each account stores its own OAuth token so you can switch users without
   # re-authenticating.  Add as many accounts as you need.
   #
   # Usage:
-  #   python led_matrix_display.py spotify                   # uses default_account
+  #   python led_matrix_display.py spotify                   # watches all profiles
   #   python led_matrix_display.py spotify --account wife    # uses wife's account
   #
   # First run for each account will prompt you to authorise via browser.

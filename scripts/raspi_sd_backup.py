@@ -20,6 +20,8 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import hashlib
+import logging
+import logging.handlers
 import pathlib
 import shlex
 import subprocess
@@ -42,10 +44,35 @@ SCRIPT_DIR = pathlib.Path(__file__).resolve().parent
 DEFAULT_CONFIG_PATH = SCRIPT_DIR / "raspi_sd_backup_config.yaml"
 DEFAULT_LOG_PATH = SCRIPT_DIR / "raspi_sd_backup.log"
 
+LOGGER = logging.getLogger("raspi_sd_backup")
+
 
 def log(message: str) -> None:
-    timestamp = dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    print(f"[{timestamp}] {message}")
+    LOGGER.info(message)
+
+
+def configure_logging(log_path: pathlib.Path) -> None:
+    ensure_dir(log_path.parent)
+
+    LOGGER.setLevel(logging.INFO)
+    LOGGER.handlers.clear()
+    LOGGER.propagate = False
+
+    formatter = logging.Formatter("[%(asctime)s] %(message)s", "%Y-%m-%d %H:%M:%S")
+
+    file_handler = logging.handlers.RotatingFileHandler(
+        log_path,
+        maxBytes=5 * 1024 * 1024,
+        backupCount=5,
+        encoding="utf-8",
+    )
+    file_handler.setFormatter(formatter)
+    LOGGER.addHandler(file_handler)
+
+    if sys.stdout.isatty():
+        stream_handler = logging.StreamHandler(sys.stdout)
+        stream_handler.setFormatter(formatter)
+        LOGGER.addHandler(stream_handler)
 
 
 def send_pushover_notification(cfg: dict[str, Any], message: str, title: str = "Raspberry Pi Backup") -> None:
@@ -243,6 +270,11 @@ def parse_args() -> argparse.Namespace:
         help=f"Path to YAML config file (default: {DEFAULT_CONFIG_PATH})",
     )
     parser.add_argument(
+        "--log-file",
+        default=str(DEFAULT_LOG_PATH),
+        help=f"Path to the rotating log file (default: {DEFAULT_LOG_PATH})",
+    )
+    parser.add_argument(
         "--host",
         action="append",
         help="Optional host name filter. Can be used multiple times.",
@@ -253,6 +285,10 @@ def parse_args() -> argparse.Namespace:
 def main() -> int:
     args = parse_args()
     config_path = pathlib.Path(args.config).expanduser().resolve()
+    log_path = pathlib.Path(args.log_file).expanduser().resolve()
+
+    configure_logging(log_path)
+    log(f"Logging to {log_path}")
 
     try:
         cfg = load_config(config_path)

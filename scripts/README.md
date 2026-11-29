@@ -186,6 +186,7 @@ Creates full SD card images over SSH and stores compressed backups in your iClou
 - Retention policy (keep last N images per host)
 - Host filtering (`--host`) for one-off runs
 - Optional Pushover notifications for start, failure, and completion
+- Rotating log file by default (`raspi_sd_backup.log`, 5 MB x 5 backups)
 
 **Requirements:**
 - `pyyaml`
@@ -226,6 +227,9 @@ python3 raspi_sd_backup.py
 
 # Backup only one host
 python3 raspi_sd_backup.py --host campinas-pi
+
+# Override the log file location
+python3 raspi_sd_backup.py --log-file /path/to/raspi_sd_backup.log
 ```
 
 **Pushover notifications (optional):**
@@ -285,6 +289,8 @@ Create `~/Library/LaunchAgents/com.local.raspi-sd-backup.plist` with:
 </dict>
 </plist>
 ```
+
+The script writes its main run log to `raspi_sd_backup.log` next to the script by default and rotates it automatically. The launchd `StandardOutPath` and `StandardErrorPath` files above are only for launcher-level output.
 
 Then load it:
 ```bash

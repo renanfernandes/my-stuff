@@ -7,6 +7,9 @@ Type=simple
 User=root
 Group=root
 WorkingDirectory=/opt/led_matrix
+EnvironmentFile=-/etc/led-matrix/web.env
+Environment=PYTHONDONTWRITEBYTECODE=1
+UMask=0007
 ExecStart=/usr/bin/python3 /opt/led_matrix/led_matrix_web.py --config /etc/led-matrix/led_matrix_display_config.yaml
 Restart=on-failure
 RestartSec=5

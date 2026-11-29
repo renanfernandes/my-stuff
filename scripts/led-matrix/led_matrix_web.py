@@ -20,7 +20,7 @@ REST API
 GET  /api/status               Current mode and state
 POST /api/mode/off             Stop / clear screen
 POST /api/mode/spotify         Start Spotify  {"account": "name"} (optional)
-POST /api/upload               Upload image (multipart, field: "file") → display
+POST /api/upload               Upload image (multipart: "file", optional "display_seconds")
 GET  /api/spotify/accounts     List configured accounts
 GET  /api/config               Full config as JSON (client_secret masked)
 POST /api/config               Partial-update config and write to YAML
@@ -28,15 +28,20 @@ GET  /callback                 Spotify OAuth redirect handler (auto-sets up auth
 """
 
 import argparse
+import copy
 import io
 import json
 import logging
+import math
+import os
+import secrets
 import re as _re
 import sys
 import threading
 import time
 from pathlib import Path
 from typing import Optional
+from urllib.parse import urlsplit
 
 import yaml
 from PIL import Image
@@ -77,17 +82,22 @@ from led_matrix_display import (
     DEFAULT_CONFIG,
     MatrixDisplay,
     SpotifyPoller,
+    SpotifyBackoff,
+    SpotifyPlayback,
     _SPOTIFY_OK,
     _deep_merge,
     _fit,
     _transition_cfg,
     apply_transition,
     load_config,
+    run_spotify_playback,
+    atomic_write,
+    validate_config,
 )
 
 # ── Optional: Flask ────────────────────────────────────────────────────────────
 try:
-    from flask import Flask, jsonify, redirect, request
+    from flask import Flask, jsonify, redirect, request, session
     _FLASK_OK = True
 except ImportError:
     _FLASK_OK = False
@@ -133,6 +143,11 @@ class DisplayController:
         self._stop_event = threading.Event()
         self._thread: Optional[threading.Thread] = None
         self._pollers: list = []
+        self._spotify_engine = None
+        self._spotify_backoff = SpotifyBackoff(cfg['spotify'].get('backoff_path', ''))
+        self._image_timer: Optional[threading.Timer] = None
+        self._image_generation = 0
+        self._image_deadline: Optional[float] = None
 
         # State exposed to the API
         self.mode: str = 'off'
@@ -145,6 +160,8 @@ class DisplayController:
         self._pending_auth: dict = {}
         # account_name -> SpotifyOAuth with correct redirect_uri, ready for polling
         self._auth_objects: dict = {}
+        self.watch_account = cfg['spotify'].get('watch_account') or 'all'
+        self._profile_status = {}
 
     # ── internal ───────────────────────────────────────────────────────────────
 
@@ -153,11 +170,19 @@ class DisplayController:
         self._stop_event.set()
         if self._thread and self._thread.is_alive():
             self._thread.join(timeout=10)
+            if self._thread.is_alive():
+                raise RuntimeError('Previous display worker is still stopping; try again shortly')
         self._stop_event.clear()
         self._thread = None
         self._pollers = []
+        self._spotify_engine = None
 
     def _set_mode(self, mode: str, image_name: str = '', track: Optional[dict] = None):
+        if self._image_timer is not None:
+            self._image_timer.cancel()
+        self._image_timer = None
+        self._image_deadline = None
+        self._image_generation += 1
         self.mode = mode
         self.current_image_name = image_name
         self.current_track = track or {}
@@ -172,9 +197,14 @@ class DisplayController:
             self._display.clear()
             self._set_mode('off')
 
-    def show_image(self, img: Image.Image, name: str = 'image', prev_img=None):
+    def show_image(self, img: Image.Image, name: str = 'image', prev_img=None,
+                   display_seconds: Optional[float] = None):
         """Display an image immediately, stopping any running mode."""
         with self._lock:
+            timeout = self.cfg['display'].get('image_timeout_seconds', 30) if display_seconds is None else display_seconds
+            if (isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or
+                    not math.isfinite(timeout) or not 0 <= timeout <= 86400):
+                raise ValueError('display_seconds must be a finite number between 0 and 86400')
             self._stop_current()
             t = _transition_cfg(self.cfg)
             fitted = _fit(img, self._display, self.cfg)
@@ -183,6 +213,24 @@ class DisplayController:
                              duration=t['transition_duration'],
                              fps=t['transition_fps'])
             self._set_mode('image', image_name=name)
+            if timeout > 0:
+                self._image_deadline = time.monotonic() + timeout
+                self._image_timer = threading.Timer(timeout, self._expire_image,
+                                                     args=(self._image_generation,))
+                self._image_timer.daemon = True
+                self._image_timer.start()
+            return timeout
+
+    def _expire_image(self, generation: int):
+        with self._lock:
+            if self.mode != 'image' or generation != self._image_generation:
+                return
+            try:
+                self._display.clear()
+                self._set_mode('off')
+                log.info('Uploaded image expired; display cleared')
+            except Exception:
+                log.exception('Could not clear expired uploaded image')
 
     def start_spotify(self, account: Optional[str] = None,
                        redirect_uri: Optional[str] = None) -> dict:
@@ -204,258 +252,209 @@ class DisplayController:
         if not sp_cfg.get('client_id') or not sp_cfg.get('client_secret'):
             return {'status': 'error', 'message': 'Spotify credentials not configured — open Settings'}
 
-        all_accounts = sp_cfg.get('accounts', {})
-
-        # Resolve which account(s) to watch.
-        # Priority: explicit UI selection > watch_account config > all cached accounts
-        watch = account or sp_cfg.get('watch_account', 'all')
-        if watch == 'all':
-            account_name = sp_cfg.get('default_account', next(iter(all_accounts), 'default'))
-        else:
-            account_name = watch
-
-        if account_name not in all_accounts:
-            return {'status': 'error', 'message': f"Account '{account_name}' not found in config"}
-
-        effective_redirect_uri = redirect_uri or sp_cfg['redirect_uri']
-
-        try:
-            from spotipy.oauth2 import SpotifyOAuth
-        except ImportError:
-            return {'status': 'error', 'message': 'spotipy not installed'}
-
-        # Build auth objects for ALL accounts that have a cached token.
-        # The requested account is always included (for the OAuth check).
-        auths: dict = {}  # name -> SpotifyOAuth
-        for name, acct in all_accounts.items():
-            cache_path = acct.get('cache_path', f'.spotify_token_{name}')
-            a = SpotifyOAuth(
-                client_id=sp_cfg['client_id'],
-                client_secret=sp_cfg['client_secret'],
-                redirect_uri=effective_redirect_uri,
-                scope='user-read-currently-playing user-read-playback-state',
-                cache_path=cache_path,
-                open_browser=False,
-            )
+        accounts = sp_cfg.get('accounts', {})
+        watch = account or sp_cfg.get('watch_account') or 'all'
+        if not isinstance(watch, str):
+            return {'status': 'error', 'message': 'Account must be a profile name or all'}
+        names = list(accounts) if watch == 'all' else [watch]
+        if not names or any(name not in accounts for name in names):
+            return {'status': 'error', 'message': 'Select a configured Spotify profile'}
+        self.watch_account = watch
+        auths = {}
+        missing = []
+        for name in names:
+            auth = self._make_auth(name, redirect_uri)
             try:
-                if a.get_cached_token():
-                    auths[name] = a
-            except Exception as exc:
-                if _is_invalid_grant_error(exc):
-                    _discard_token_cache(cache_path)
-                    log.warning("Spotify token expired for account '%s' — re-authorisation required.", name)
+                cached = auth.cache_handler.get_cached_token()
+                scope = set((cached or {}).get('scope', '').split())
+                if cached and set(SpotifyPoller._SCOPE.split()) <= scope:
+                    auths[name] = auth
+                    self._profile_status[name] = 'connected'
                 else:
-                    log.warning("Could not load Spotify token cache for account '%s': %s", name, exc)
+                    missing.append(name)
+                    self._profile_status[name] = 'auth_required'
+            except Exception:
+                missing.append(name)
+                self._profile_status[name] = 'cache_error'
+        if not auths:
+            return self.connect_spotify(missing[0], redirect_uri, watch=watch)
+        try:
+            self._launch_spotify_thread(auths)
+        except RuntimeError as exc:
+            return {'status': 'error', 'message': str(exc)}
+        self._auth_objects = auths
+        return {'status': 'started', 'account': ', '.join(auths), 'missing_accounts': missing}
 
-        # If the requested account has no token, start OAuth for it
-        if account_name not in auths:
-            a = SpotifyOAuth(
-                client_id=sp_cfg['client_id'],
-                client_secret=sp_cfg['client_secret'],
-                redirect_uri=effective_redirect_uri,
-                scope='user-read-currently-playing user-read-playback-state',
-                cache_path=all_accounts[account_name].get('cache_path', f'.spotify_token_{account_name}'),
-                open_browser=False,
-            )
-            auth_url = a.get_authorize_url()
-            with self._lock:
-                self._pending_auth[account_name] = (a, account)
-            return {'status': 'auth_required', 'auth_url': auth_url, 'account': account_name}
+    def _make_auth(self, name, redirect_uri=None, memory=False):
+        from spotipy.oauth2 import SpotifyOAuth
+        from spotipy.cache_handler import CacheFileHandler, MemoryCacheHandler
+        sp_cfg = self.cfg['spotify']
+        handler = MemoryCacheHandler() if memory else CacheFileHandler(
+            cache_path=sp_cfg['accounts'][name].get('cache_path', f'.spotify_token_{name}'))
+        return SpotifyOAuth(client_id=sp_cfg['client_id'], client_secret=sp_cfg['client_secret'],
+                            redirect_uri=redirect_uri or sp_cfg['redirect_uri'],
+                            scope=SpotifyPoller._SCOPE, cache_handler=handler,
+                            open_browser=False, show_dialog=True, requests_timeout=10)
 
-        self._auth_objects.update(auths)
-        # If a specific account was requested (not 'all'), restrict to just that one
-        if watch != 'all' and watch in auths:
-            launch_auths = {watch: auths[watch]}
-        else:
-            launch_auths = auths
-        self._launch_spotify_thread(launch_auths)
-        return {'status': 'started', 'account': ', '.join(launch_auths.keys())}
+    def connect_spotify(self, name, redirect_uri=None, watch=None):
+        if not _SPOTIFY_OK or not isinstance(name, str) or name not in self.cfg['spotify'].get('accounts', {}):
+            return {'status': 'error', 'message': 'Select a configured Spotify profile'}
+        if not self.cfg['spotify'].get('client_id') or not self.cfg['spotify'].get('client_secret'):
+            return {'status': 'error', 'message': 'Spotify credentials are not configured'}
+        uri = redirect_uri or self.cfg['spotify']['redirect_uri']
+        parsed = urlsplit(uri)
+        if (parsed.username or parsed.password or parsed.fragment or not parsed.hostname or
+                not (parsed.scheme == 'https' or
+                     parsed.scheme == 'http' and parsed.hostname in ('127.0.0.1', '::1'))):
+            return {'status': 'error', 'message': 'Spotify callback requires HTTPS or explicit loopback HTTP'}
+        auth = self._make_auth(name, uri, memory=True)
+        state = secrets.token_urlsafe(32)
+        with self._lock:
+            self._pending_auth = {key: value for key, value in self._pending_auth.items()
+                                  if value['expires'] > time.monotonic()}
+            if len(self._pending_auth) >= 10:
+                self._pending_auth.pop(next(iter(self._pending_auth)))
+            self._pending_auth[state] = {'auth': auth, 'name': name, 'watch': watch or self.watch_account,
+                                         'expires': time.monotonic() + 600, 'uri': uri}
+        return {'status': 'auth_required', 'auth_url': auth.get_authorize_url(state=state),
+                'account': name, 'state': state}
 
-    def complete_oauth(self, code: str) -> bool:
-        """Called from /callback — complete any pending OAuth and start Spotify."""
-        for account_name in list(self._pending_auth.keys()):
-            auth, account = self._pending_auth[account_name]
-            try:
-                auth.get_access_token(code)
-                del self._pending_auth[account_name]
-                self._auth_objects[account_name] = auth
-                # Re-launch with all available auth objects
-                self._launch_spotify_thread(dict(self._auth_objects))
-                return True
-            except Exception as exc:
-                log.error("OAuth completion for '%s' failed: %s", account_name, exc)
-        return False
+    def complete_oauth(self, code: str, state: str) -> bool:
+        with self._lock:
+            pending = self._pending_auth.pop(state, None)
+        if not pending or pending['expires'] < time.monotonic() or self._spotify_backoff.remaining():
+            return False
+        name = pending['name']
+        try:
+            import spotipy
+            token = pending['auth'].get_access_token(code, check_cache=False)
+            client = spotipy.Spotify(auth=token['access_token'], requests_session=False,
+                                     retries=0, status_retries=0, requests_timeout=10)
+            identity = client.current_user()
+            user_id = identity.get('id')
+            accounts = self.cfg['spotify']['accounts']
+            if not user_id or name not in accounts:
+                return False
+            if accounts[name].get('user_id') not in (None, '', user_id):
+                return False
+            if any(account != name and data.get('user_id') == user_id for account, data in accounts.items()):
+                log.warning('Spotify profile %s duplicates another connected identity', name)
+                return False
+            auth = self._make_auth(name, pending['uri'])
+            auth.cache_handler.save_token_to_cache(token)
+            accounts[name] = dict(accounts[name], user_id=user_id,
+                                  display_name=identity.get('display_name') or name,
+                                  authorized_at=time.time())
+            self._profile_status[name] = 'connected'
+            result = self.start_spotify(account=pending['watch'], redirect_uri=pending['uri'])
+            return result.get('status') == 'started'
+        except Exception as exc:
+            if getattr(exc, 'http_status', None) == 429:
+                headers = getattr(exc, 'headers', None) or {}
+                try:
+                    retry = float(headers.get('Retry-After') or headers.get('retry-after') or 0)
+                    if not math.isfinite(retry) or retry < 0:
+                        retry = 0
+                except (TypeError, ValueError):
+                    retry = 0
+                fallback = 3600 if getattr(exc, 'reason', '') == 'QUOTA_EXCEEDED' else 60
+                self._spotify_backoff.defer(max(fallback, retry))
+            log.warning('Spotify authorization failed for %s (%s)', name, type(exc).__name__)
+            return False
 
     def _launch_spotify_thread(self, auths: dict):
         """Start the spotify polling loop for all accounts in *auths*."""
         with self._lock:
             self._stop_current()
             self._set_mode('spotify')
-        self._thread = threading.Thread(
-            target=self._spotify_loop, args=(auths,), daemon=True
-        )
-        self._thread.start()
+            self._thread = threading.Thread(
+                target=self._spotify_loop, args=(auths,), daemon=True
+            )
+            self._thread.start()
 
     def _spotify_loop(self, auths: dict):
-        """
-        Poll all accounts simultaneously; display art from whichever changed last.
-        *auths* is a dict of account_name -> SpotifyOAuth.
-        """
+        """Run the shared playback engine for the selected profiles."""
         try:
             import spotipy as _spotipy
-            # Disable Spotipy's retry-enabled requests Session; this forces
-            # immediate 429 exceptions so we can honour Spotify's wait time.
             clients = {
                 name: _spotipy.Spotify(
                     auth_manager=a,
                     requests_session=False,
                     retries=0,
                     status_retries=0,
+                    requests_timeout=10,
                 )
                 for name, a in auths.items()
             }
             log.info("Spotify loop started for accounts: %s", ', '.join(clients))
-
-            # Per-account state
-            last_track:   dict = {n: None  for n in clients}
-            last_art:     dict = {n: None  for n in clients}
-            last_changed: dict = {n: 0.0   for n in clients}
-
-            last_playing_at: float = time.time()
-            screen_cleared: bool = False
-            prev_art: Optional[Image.Image] = None
-
-            while not self._stop_event.is_set():
-                sp_cfg = self.cfg['spotify']
-                interval      = float(sp_cfg['poll_interval'])
-                clear_on_stop = bool(sp_cfg.get('clear_on_stop', True))
-                clear_delay   = float(sp_cfg.get('clear_delay', 60.0))
-                t = _transition_cfg(self.cfg)
-                transition          = t['transition']
-                transition_duration = t['transition_duration']
-                transition_fps      = t['transition_fps']
-
-                any_playing = False
-                best_name: Optional[str] = None
-                best_art:  Optional[Image.Image] = None
-
-                for name, sp in clients.items():
-                    try:
-                        result = sp.currently_playing(additional_types='track,episode')
-                        is_playing = bool(result and result.get('is_playing'))
-                        if not is_playing:
-                            continue
-                        any_playing = True
-                        item = result.get('item')
-                        if not item:
-                            continue
-                        track_id = item.get('uri') or item.get('id', '')
-                        if track_id == last_track[name]:
-                            # Same track still playing — candidate for display
-                            # if no one else changed more recently
-                            if best_name is None or last_changed[name] > last_changed.get(best_name, 0):
-                                best_name = name
-                                best_art  = last_art[name]
-                            continue
-                        # New track for this account
-                        last_track[name] = track_id
-                        artists = ', '.join(
-                            a['name'] for a in item.get('artists', [])
-                        ) or item.get('show', {}).get('name', '')
-                        log.info("[%s] Now playing: %s — %s", name, item.get('name', '?'), artists)
-                        url = SpotifyPoller._pick_art_url(item)
-                        if url:
-                            art = SpotifyPoller._fetch(url)
-                            if art:
-                                last_art[name]     = _fit(art, self._display, self.cfg)
-                                last_changed[name] = time.time()
-                                self.current_track = {
-                                    'name':    item.get('name', ''),
-                                    'artists': artists,
-                                    'album':   item.get('album', {}).get('name', ''),
-                                    'art_url': url,
-                                    'account': name,
-                                }
-                                # This account just changed — it wins
-                                best_name = name
-                                best_art  = last_art[name]
-                    except Exception as exc:
-                        retry_after = 0.0
-
-                        if _is_invalid_grant_error(exc):
-                            cache_path = self.cfg.get('spotify', {}).get('accounts', {}).get(name, {}).get(
-                                'cache_path', f'.spotify_token_{name}'
-                            )
-                            _discard_token_cache(cache_path)
-                            log.warning("Spotify session expired for '%s' — please re-authorise in the web UI.", name)
-                            continue
-
-                        try:
-                            from spotipy.exceptions import SpotifyException
-                            if isinstance(exc, SpotifyException) and exc.http_status == 429:
-                                headers = getattr(exc, 'headers', None) or {}
-                                retry_after = float(headers.get('Retry-After', headers.get('retry-after', 0)) or 0)
-                                if not retry_after:
-                                    retry_after = float(getattr(exc, 'reason', '') or 0)
-                        except Exception:
-                            pass
-
-                        if not retry_after:
-                            m = _re.search(r'Retry will occur after:\s*(\d+)', str(getattr(exc, 'msg', '') or exc), _re.I)
-                            if not m:
-                                m = _re.search(r'Retry will occur after:\s*(\d+)', str(getattr(exc, 'reason', '') or ''), _re.I)
-                            if m:
-                                retry_after = float(m.group(1))
-                        if not retry_after:
-                            retry_after = float(getattr(_SpotifyRateLimitCapture, 'retry_after', 0) or 0)
-                        if retry_after:
-                            log.warning("Spotify rate limit [%s] — backing off for %.0fs", name, retry_after)
-                            self._stop_event.wait(timeout=retry_after)
-                        else:
-                            log.warning("Spotify poll error [%s]: %s", name, exc)
-
-                if best_art is not None and best_art is not prev_art:
-                    apply_transition(
-                        self._display, prev_art, best_art,
-                        transition=transition,
-                        duration=transition_duration,
-                        fps=transition_fps,
-                        stop_event=self._stop_event,
-                    )
-                    prev_art = best_art
-
-                if any_playing:
-                    last_playing_at = time.time()
-                    screen_cleared  = False
-                elif clear_on_stop and not screen_cleared:
-                    if time.time() - last_playing_at >= clear_delay:
-                        log.info("Nothing playing for %.0fs — clearing screen", clear_delay)
-                        self._display.clear()
-                        self.current_track = {}
-                        last_track = {n: None for n in clients}
-                        screen_cleared = True
-
-                self._stop_event.wait(timeout=interval)
-
+            engine = SpotifyPlayback(clients, self.cfg, backoff=self._spotify_backoff)
+            self._spotify_engine = engine
+            def update_track(track):
+                self.current_track = dict(track or {})
+            run_spotify_playback(self._display, self.cfg, engine, self._stop_event,
+                                 on_update=update_track, config_provider=lambda: self.cfg)
         except Exception as exc:
-            log.error("Spotify loop crashed: %s", exc)
-            with self._lock:
-                self._set_mode('off')
+            log.error("Spotify loop crashed (%s)", type(exc).__name__)
+            self._set_mode('off')
 
     def status(self) -> dict:
+        engine = self._spotify_engine
+        image_deadline = self._image_deadline
+        spotify_status = engine.status() if engine else {'profiles': {}, 'retry_after': self._spotify_backoff.remaining()}
+        for name in self.cfg['spotify'].get('accounts', {}):
+            spotify_status['profiles'].setdefault(name, {'status': self._profile_status.get(name, 'unknown'),
+                                                        'is_playing': None})
+        spotify_status['watch'] = self.watch_account
         return {
             'mode': self.mode,
             'uptime_seconds': int(time.time() - self.started_at),
             'current_track': self.current_track,
             'current_image': self.current_image_name,
+            'image_timeout_remaining': (round(max(0, image_deadline - time.monotonic()), 1)
+                                        if image_deadline is not None else None),
             'simulate': self.simulate,
+            'spotify': spotify_status,
         }
 
     def update_config(self, updates: dict, config_path: str):
-        """Deep-merge *updates* into the running config and write to YAML."""
-        self.cfg = _deep_merge(self.cfg, updates)
-        with open(config_path, 'w') as fh:
-            yaml.dump(self.cfg, fh, default_flow_style=False, allow_unicode=True)
+        """Validate and atomically save settings before publishing them."""
+        if not isinstance(updates, dict) or any(not isinstance(updates.get(section, {}), dict)
+                                                for section in ('spotify', 'matrix', 'display')):
+            raise ValueError('Settings must be mappings')
+        with self._lock:
+            candidate = _deep_merge(self.cfg, copy.deepcopy(updates))
+            sp_updates = updates.get('spotify', {})
+            if 'accounts' in sp_updates:
+                candidate['spotify']['accounts'] = copy.deepcopy(sp_updates['accounts'])
+                accounts = candidate['spotify']['accounts']
+                if isinstance(accounts, dict):
+                    for name, account in accounts.items():
+                        if isinstance(account, dict):
+                            previous = self.cfg['spotify'].get('accounts', {}).get(name, {})
+                            if account.get('cache_path') == previous.get('cache_path'):
+                                accounts[name] = dict(previous, **account)
+                    if candidate['spotify'].get('default_account') not in accounts:
+                        candidate['spotify']['default_account'] = next(iter(accounts), 'default')
+                    if candidate['spotify'].get('watch_account') not in accounts:
+                        candidate['spotify']['watch_account'] = 'all'
+            validate_config(candidate)
+            for name, account in candidate['spotify']['accounts'].items():
+                cache = Path(account.get('cache_path', f'.spotify_token_{name}'))
+                if ((cache.is_absolute() and cache.parent not in (Path('/etc/led-matrix'), Path('/var/lib/led-matrix'))) or
+                        not cache.is_absolute() and cache.parent != Path('.')):
+                    raise ValueError('Token caches must be local filenames or inside /etc/led-matrix or /var/lib/led-matrix')
+            if 'backoff_path' in sp_updates and sp_updates['backoff_path'] != self.cfg['spotify'].get('backoff_path'):
+                raise ValueError('The cooldown path cannot be changed through the web interface')
+            if 'accounts' in sp_updates or any(key in sp_updates for key in ('client_id', 'client_secret', 'redirect_uri')):
+                self._stop_current()
+            atomic_write(config_path, yaml.safe_dump(candidate, default_flow_style=False, allow_unicode=True))
+            self.cfg = candidate
+            if 'accounts' in sp_updates or any(key in sp_updates for key in ('client_id', 'client_secret', 'redirect_uri')):
+                self._set_mode('off')
+                self._pending_auth.clear()
+                self._auth_objects.clear()
+                self._profile_status.clear()
+            self.watch_account = candidate['spotify'].get('watch_account') or 'all'
         log.info("Config saved to %s", config_path)
 
 
@@ -466,6 +465,28 @@ class DisplayController:
 def create_app(controller: DisplayController, config_path: str) -> 'Flask':
     app = Flask(__name__)
     app.config['MAX_CONTENT_LENGTH'] = 16 * 1024 * 1024  # 16 MB upload cap
+    app.secret_key = secrets.token_bytes(32)
+    app.config.update(SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE='Lax')
+    password = os.environ.get('LED_MATRIX_WEB_PASSWORD', '')
+    logging.getLogger('spotipy').setLevel(logging.INFO)
+
+    @app.before_request
+    def protect_interface():
+        if password:
+            auth = request.authorization
+            if not auth or not secrets.compare_digest((auth.password or '').encode(), password.encode()):
+                return 'Authentication required', 401, {'WWW-Authenticate': 'Basic realm="LED Matrix"'}
+        if request.method == 'POST':
+            origin = request.headers.get('Origin')
+            if origin and origin != request.host_url.rstrip('/'):
+                return jsonify({'error': 'Cross-origin changes are not allowed'}), 403
+
+    def auth_response(result):
+        if result.get('status') == 'auth_required':
+            states = session.get('spotify_states', [])[-9:]
+            session['spotify_states'] = states + [result['state']]
+        status_code = 202 if result.get('status') == 'auth_required' else 400 if result.get('status') == 'error' else 200
+        return jsonify(result), status_code
 
     # ── REST API ───────────────────────────────────────────────────────────────
 
@@ -475,26 +496,33 @@ def create_app(controller: DisplayController, config_path: str) -> 'Flask':
 
     @app.route('/api/mode/off', methods=['POST'])
     def api_mode_off():
-        controller.stop()
+        try:
+            controller.stop()
+        except RuntimeError as exc:
+            return jsonify({'error': str(exc)}), 409
         return jsonify({'ok': True, 'mode': controller.mode})
 
     @app.route('/api/mode/spotify', methods=['POST'])
     def api_mode_spotify():
         data = request.get_json(silent=True) or {}
+        if not isinstance(data, dict):
+            return jsonify({'error': 'JSON object required'}), 400
         # Use the redirect_uri from config if set; otherwise fall back to this
         # server's own /callback so the browser lands back here after OAuth.
         configured_uri = controller.cfg.get('spotify', {}).get('redirect_uri', '')
         web_redirect_uri = configured_uri or (request.host_url.rstrip('/') + '/callback')
         result = controller.start_spotify(
-            account=data.get('account'),
+            account=data.get('account') or controller.watch_account,
             redirect_uri=web_redirect_uri,
         )
-        status_code = (
-            202 if result.get('status') == 'auth_required' else
-            400 if result.get('status') == 'error' else
-            200
-        )
-        return jsonify(result), status_code
+        return auth_response(result)
+
+    @app.route('/api/spotify/connect', methods=['POST'])
+    def api_spotify_connect():
+        data = request.get_json(silent=True) or {}
+        if not isinstance(data, dict):
+            return jsonify({'error': 'JSON object required'}), 400
+        return auth_response(controller.connect_spotify(data.get('account')))
 
     @app.route('/api/upload', methods=['POST'])
     def api_upload():
@@ -506,11 +534,15 @@ def create_app(controller: DisplayController, config_path: str) -> 'Flask':
         # Sanitise: strip any directory components from the filename
         safe_name = Path(f.filename).name
         try:
+            duration = request.form.get('display_seconds')
+            display_seconds = float(duration) if duration is not None else None
             data = f.read()
             img = Image.open(io.BytesIO(data))
             img.load()  # validate the image data fully
-            controller.show_image(img, name=safe_name)
-            return jsonify({'ok': True, 'filename': safe_name})
+            timeout = controller.show_image(img, name=safe_name, display_seconds=display_seconds)
+            return jsonify({'ok': True, 'filename': safe_name, 'display_seconds': timeout})
+        except RuntimeError as exc:
+            return jsonify({'error': str(exc)}), 409
         except Exception as exc:
             log.warning("Upload failed: %s", exc)
             return jsonify({'error': str(exc)}), 400
@@ -521,6 +553,9 @@ def create_app(controller: DisplayController, config_path: str) -> 'Flask':
         return jsonify({
             'accounts': list(sp.get('accounts', {}).keys()),
             'default': sp.get('default_account', 'default'),
+            'watch': controller.watch_account,
+            'profiles': {name: controller._profile_status.get(name, 'unknown')
+                         for name in sp.get('accounts', {})},
         })
 
     @app.route('/api/config', methods=['GET'])
@@ -534,13 +569,17 @@ def create_app(controller: DisplayController, config_path: str) -> 'Flask':
     @app.route('/api/config', methods=['POST'])
     def api_config_post():
         data = request.get_json(silent=True)
-        if not data:
+        if not isinstance(data, dict) or not data or not isinstance(data.get('spotify', {}), dict):
             return jsonify({'error': 'JSON body required'}), 400
         # Don't overwrite the real secret if the masked placeholder was sent back
         if data.get('spotify', {}).get('client_secret') == '••••••••':
             data['spotify'].pop('client_secret', None)
         try:
             controller.update_config(data, config_path)
+        except ValueError as exc:
+            return jsonify({'error': str(exc)}), 400
+        except RuntimeError as exc:
+            return jsonify({'error': str(exc)}), 409
         except Exception as exc:
             log.error("Config save failed: %s", exc)
             return jsonify({'error': str(exc)}), 500
@@ -551,11 +590,23 @@ def create_app(controller: DisplayController, config_path: str) -> 'Flask':
         """Spotify OAuth redirect URI — browser lands here after user approves."""
         error = request.args.get('error')
         code = request.args.get('code')
+        state = request.args.get('state')
+        states = session.get('spotify_states', [])
+        if not state or state not in states:
+            return redirect('/?toast=spotify_fail')
+        session['spotify_states'] = [value for value in states if value != state]
         if error:
+            controller._pending_auth.pop(state, None)
             return redirect('/?toast=spotify_error')
         if not code:
             return redirect('/?toast=spotify_nocode')
-        ok = controller.complete_oauth(code)
+        ok = controller.complete_oauth(code, state)
+        if ok:
+            try:
+                with controller._lock:
+                    atomic_write(config_path, yaml.safe_dump(controller.cfg, default_flow_style=False, allow_unicode=True))
+            except OSError:
+                log.warning('Spotify connected but identity metadata could not be saved')
         return redirect('/?toast=spotify_ok' if ok else '/?toast=spotify_fail')
 
     # ── Web UI ─────────────────────────────────────────────────────────────────
@@ -612,6 +663,8 @@ def main():
     effective_config_path = cfg_path or 'led_matrix_display_config.yaml'
 
     controller = DisplayController(cfg, simulate=args.simulate)
+    if args.host not in ('127.0.0.1', '::1') and not os.environ.get('LED_MATRIX_WEB_PASSWORD'):
+        log.warning('Web interface has no password; use a trusted LAN or set LED_MATRIX_WEB_PASSWORD')
 
     # Auto-start Spotify with the default account if credentials are configured
     sp_cfg = cfg.get('spotify', {})
@@ -624,7 +677,7 @@ def main():
             bind_host = args.host if args.host != '0.0.0.0' else 'localhost'
             auto_redirect = f"http://{bind_host}:{args.port}/callback"
         result = controller.start_spotify(
-            account=sp_cfg.get('default_account'),
+            account=sp_cfg.get('watch_account') or 'all',
             redirect_uri=auto_redirect,
         )
         if result.get('status') == 'auth_required':

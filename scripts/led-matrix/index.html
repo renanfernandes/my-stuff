@@ -6,78 +6,29 @@
 <style>
 *,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
 :root{
-  --bg:#0f1117;--surface:#1a1d27;--surface2:#232635;
-  --border:rgba(255,255,255,.08);
-  --accent:#7c3aed;--accent-hover:#8b5cf6;
-  --green:#22c55e;--red:#ef4444;--yellow:#f59e0b;
-  --text:#e2e8f0;--muted:#64748b;
-  --radius:12px;
+  --bg:#101216;--surface:#171a1f;--surface2:#20252b;
+  --border:rgba(224,232,238,.09);--accent:#65b89a;--accent-hover:#77c8aa;
+  --green:#65b89a;--red:#cf6b63;--yellow:#dfad5b;
+  --text:#edf1f3;--muted:#98a1a8;--radius:8px;
 }
-body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;background:var(--bg);color:var(--text);min-height:100vh;padding:1rem 1rem 5rem}
-/* Header */
-header{display:flex;align-items:center;justify-content:space-between;margin-bottom:1.5rem}
-h1{font-size:1.35rem;font-weight:700;letter-spacing:-.02em}
-.badge{display:flex;align-items:center;gap:.45rem;background:var(--surface);border:1px solid var(--border);border-radius:9999px;padding:.3rem .9rem;font-size:.82rem}
-.dot{width:8px;height:8px;border-radius:50%;background:var(--muted);flex-shrink:0;transition:background .3s}
-.dot.green{background:var(--green);box-shadow:0 0 8px var(--green)}
-.dot.purple{background:var(--accent-hover);box-shadow:0 0 8px var(--accent-hover)}
-/* Cards */
-.card{background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);padding:1.25rem;margin-bottom:1rem}
-.card-title{font-size:.72rem;font-weight:600;text-transform:uppercase;letter-spacing:.08em;color:var(--muted);margin-bottom:.85rem}
-/* Grid */
-.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:1rem;margin-bottom:1rem}
-/* Now playing */
-#np-row{display:flex;align-items:center;gap:1rem}
-#art-img{width:64px;height:64px;border-radius:8px;object-fit:cover;background:var(--surface2);flex-shrink:0}
-#track-name{font-weight:600;font-size:.95rem;margin-bottom:.15rem}
-#track-artists{color:var(--muted);font-size:.85rem}
-#track-album{color:var(--muted);font-size:.78rem;margin-top:.1rem}
-/* Buttons */
-.btn{display:inline-flex;align-items:center;justify-content:center;gap:.35rem;border:none;border-radius:8px;cursor:pointer;font-size:.88rem;font-weight:500;padding:.5rem 1rem;transition:opacity .15s,transform .1s;white-space:nowrap}
-.btn:active{transform:scale(.97)}
-.btn:disabled{opacity:.45;cursor:not-allowed}
-.btn-primary{background:var(--accent);color:#fff}
-.btn-primary:hover:not(:disabled){background:var(--accent-hover)}
-.btn-success{background:var(--green);color:#000}
-.btn-success:hover:not(:disabled){filter:brightness(1.1)}
-.btn-danger{background:var(--red);color:#fff}
-.btn-danger:hover:not(:disabled){filter:brightness(1.1)}
-.btn-ghost{background:transparent;border:1px solid var(--border);color:var(--text)}
-.btn-ghost:hover:not(:disabled){background:var(--surface2)}
-.btn-block{width:100%;margin-top:.5rem}
-.flex{display:flex;gap:.5rem}
-.flex1{flex:1;min-width:0}
-/* Form */
-label{display:block;font-size:.82rem;color:var(--muted);margin-top:.75rem}
-label:first-of-type{margin-top:0}
-input[type=text],input[type=number],input[type=password],input[type=url],select,textarea{width:100%;background:var(--surface2);border:1px solid var(--border);border-radius:8px;color:var(--text);font-size:.88rem;padding:.5rem .75rem;margin-top:.25rem;outline:none;font-family:inherit}
-input:focus,select:focus,textarea:focus{border-color:var(--accent)}
-input[type=range]{width:100%;margin-top:.35rem;accent-color:var(--accent)}
-.check-row{display:flex;align-items:center;gap:.5rem;margin-top:.75rem}
-.check-row input{width:auto;accent-color:var(--accent)}
-.check-row label{margin-top:0;color:var(--text)}
-/* Drop zone */
-#drop-zone{border:2px dashed var(--border);border-radius:8px;padding:1.5rem 1rem;text-align:center;cursor:pointer;transition:border-color .2s,background .2s;color:var(--muted);font-size:.88rem}
-#drop-zone.over{border-color:var(--accent);background:rgba(124,58,237,.08)}
-#drop-zone:hover{border-color:var(--accent-hover)}
-#file-preview{width:72px;height:72px;border-radius:6px;object-fit:cover;margin:.5rem auto;display:none}
-/* Accordion */
-.acc-hdr{display:flex;align-items:center;justify-content:space-between;background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);padding:.9rem 1.25rem;cursor:pointer;font-weight:500;font-size:.92rem;transition:background .15s;user-select:none;margin-bottom:2px}
-.acc-hdr:hover{background:var(--surface2)}
-.acc-hdr.open{border-bottom-left-radius:0;border-bottom-right-radius:0;margin-bottom:0}
-.chevron{transition:transform .2s;color:var(--muted)}
-.acc-hdr.open .chevron{transform:rotate(180deg)}
-.acc-body{background:var(--surface);border:1px solid var(--border);border-top:none;border-bottom-left-radius:var(--radius);border-bottom-right-radius:var(--radius);padding:1.25rem;display:none;margin-bottom:.5rem}
-.acc-body.open{display:block}
-/* Auth banner */
-#auth-banner{background:rgba(245,158,11,.1);border:1px solid rgba(245,158,11,.3);border-radius:8px;padding:.75rem 1rem;font-size:.83rem;margin-top:.75rem;display:none}
-#auth-banner a{color:var(--yellow);font-weight:500}
-/* Toast */
-#toast{position:fixed;bottom:1.5rem;left:50%;transform:translateX(-50%) translateY(5rem);background:var(--surface2);border:1px solid var(--border);border-radius:9999px;padding:.55rem 1.4rem;font-size:.88rem;transition:transform .3s ease;white-space:nowrap;z-index:100;pointer-events:none}
-#toast.show{transform:translateX(-50%) translateY(0)}
-hr{border:none;border-top:1px solid var(--border);margin:1rem 0}
-.hint{font-size:.75rem;color:var(--muted);margin-top:.3rem;line-height:1.4}
-.warn-note{background:rgba(245,158,11,.08);border:1px solid rgba(245,158,11,.2);border-radius:8px;padding:.6rem .9rem;font-size:.8rem;color:var(--yellow);margin-bottom:.75rem}
+body{font-family:'Avenir Next','Avenir','Trebuchet MS',sans-serif;background:linear-gradient(135deg,#101216 0%,#15191c 100%);color:var(--text);min-height:100vh;padding:1.25rem 1.25rem 7rem;max-width:1120px;margin:0 auto}
+header{display:flex;align-items:center;justify-content:space-between;height:48px;margin-bottom:1rem}
+h1{font-size:1.12rem;font-weight:700;letter-spacing:0}.badge{display:flex;align-items:center;gap:.45rem;border:1px solid var(--border);border-radius:8px;padding:.38rem .68rem;font-size:.82rem;background:var(--surface)}
+.dot{width:8px;height:8px;border-radius:50%;background:var(--muted);flex-shrink:0}.dot.green{background:var(--green);box-shadow:0 0 8px rgba(101,184,154,.5)}.dot.purple{background:var(--accent);box-shadow:0 0 8px rgba(101,184,154,.5)}
+.card{background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);padding:1.1rem;box-shadow:0 8px 24px rgba(0,0,0,.12)}.card-title{font-size:.68rem;font-weight:700;text-transform:uppercase;letter-spacing:.1em;color:#9da7ad;margin-bottom:.9rem}
+.grid{display:grid;grid-template-columns:minmax(0,1.45fr) minmax(260px,.55fr);gap:.75rem;margin-bottom:.75rem}.stack{display:grid;gap:.75rem}
+#np-card{display:none;border-left:3px solid var(--accent)}#np-row{display:flex;align-items:center;gap:.9rem}#art-img{width:76px;height:76px;border-radius:6px;object-fit:cover;background:var(--surface2);flex-shrink:0}#track-name{font-weight:700;font-size:1.05rem;margin-bottom:.2rem}#track-artists{color:var(--text);font-size:.88rem}#track-album,#track-account{color:var(--muted);font-size:.78rem;margin-top:.12rem}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:.35rem;border:none;border-radius:7px;cursor:pointer;font-size:.84rem;font-weight:700;padding:.55rem .85rem;min-height:38px;transition:background .15s,opacity .15s,transform .1s;white-space:nowrap}.btn:active{transform:scale(.97)}.btn:disabled{opacity:.45;cursor:not-allowed}.btn-primary,.btn-success{background:var(--accent);color:#102019}.btn-primary:hover:not(:disabled),.btn-success:hover:not(:disabled){background:var(--accent-hover)}.btn-danger{background:rgba(207,107,99,.13);border:1px solid rgba(207,107,99,.28);color:#efaaa5}.btn-danger:hover:not(:disabled){background:rgba(207,107,99,.21)}.btn-ghost{background:transparent;border:1px solid var(--border);color:var(--text)}.btn-ghost:hover:not(:disabled){background:var(--surface2)}.btn-block{width:100%;margin-top:.5rem}.flex{display:flex;gap:.5rem}.flex1{flex:1;min-width:0}
+label{display:block;font-size:.78rem;color:#a7afb4;margin-top:.75rem}label:first-of-type{margin-top:0}
+input[type=text],input[type=number],input[type=password],input[type=url],select,textarea{width:100%;background:#1d2227;border:1px solid rgba(224,232,238,.11);border-radius:7px;color:var(--text);font-size:.84rem;padding:.58rem .68rem;margin-top:.25rem;outline:none;font-family:inherit}input:focus,select:focus,textarea:focus{border-color:var(--accent);box-shadow:0 0 0 3px rgba(101,184,154,.1)}input[type=range]{width:100%;margin-top:.35rem;accent-color:var(--accent)}
+.check-row{display:flex;align-items:center;gap:.5rem;margin-top:.75rem}.check-row input{width:auto;accent-color:var(--accent)}.check-row label{margin-top:0;color:var(--text)}
+#drop-zone{border:1px dashed var(--border);border-radius:7px;padding:1.15rem .8rem;text-align:center;cursor:pointer;transition:border-color .2s,background .2s;color:var(--muted);font-size:.84rem;background:#15191c}#drop-zone.over{border-color:var(--accent);background:rgba(101,184,154,.07)}#drop-zone:hover{border-color:var(--accent)}#file-preview{width:72px;height:72px;border-radius:6px;object-fit:cover;margin:.5rem auto;display:none}#file-meta{display:none;font-size:.72rem;color:var(--muted);margin-top:.45rem}
+.acc-hdr{display:flex;align-items:center;justify-content:space-between;background:var(--surface);border:1px solid var(--border);border-radius:8px;padding:.8rem 1rem;cursor:pointer;font-weight:700;font-size:.88rem;transition:background .15s;user-select:none;margin-bottom:2px}.acc-hdr:hover{background:var(--surface2)}.acc-hdr.open{border-radius:8px 8px 0 0;margin-bottom:0}.chevron{transition:transform .2s;color:#879197}.acc-hdr.open .chevron{transform:rotate(180deg)}.acc-body{background:var(--surface);border:1px solid var(--border);border-top:none;border-radius:0 0 8px 8px;padding:1rem;display:none;margin-bottom:.5rem}.acc-body.open{display:block}
+#profile-status{display:grid;gap:.38rem;margin-top:.65rem}.profile-row{display:flex;align-items:center;justify-content:space-between;gap:.5rem;min-height:34px}.profile-name{display:flex;align-items:center;gap:.5rem;font-size:.82rem}.profile-state{width:7px;height:7px;border-radius:50%;background:var(--muted)}.profile-state.connected{background:var(--green)}.profile-state.error{background:var(--yellow)}.profile-connect{min-height:30px;padding:.3rem .55rem;font-size:.76rem}.cooldown-status{border-top:1px solid var(--border);margin-top:.25rem;padding-top:.55rem;color:var(--muted);font-size:.72rem;line-height:1.5}
+#auth-banner{background:rgba(223,173,91,.07);border:1px solid rgba(223,173,91,.25);border-radius:7px;padding:.75rem 1rem;font-size:.83rem;margin-top:.75rem;display:none}#auth-banner a{color:var(--yellow);font-weight:700}
+.action-bar{position:fixed;z-index:20;left:50%;bottom:1rem;transform:translateX(-50%);width:min(680px,calc(100% - 1.5rem));display:flex;align-items:center;gap:.5rem;padding:.5rem;background:rgba(23,26,31,.94);border:1px solid var(--border);border-radius:8px;box-shadow:0 12px 32px rgba(0,0,0,.35);backdrop-filter:blur(12px)}.action-bar .btn{flex:1}.action-bar #btn-sp-stop{flex:0 0 auto}
+#toast{position:fixed;bottom:5rem;left:50%;transform:translateX(-50%) translateY(5rem);background:#242a2f;border:1px solid var(--border);border-radius:8px;padding:.55rem 1rem;font-size:.82rem;transition:transform .3s ease;white-space:nowrap;z-index:100;pointer-events:none}.toast.show{transform:translateX(-50%) translateY(0)}hr{border:none;border-top:1px solid var(--border);margin:1rem 0}.hint{font-size:.75rem;color:var(--muted);margin-top:.3rem;line-height:1.4}.warn-note{background:rgba(223,173,91,.07);border:1px solid rgba(223,173,91,.22);border-radius:7px;padding:.6rem .9rem;font-size:.8rem;color:var(--yellow);margin-bottom:.75rem}
+@media(max-width:820px){body{padding:.75rem .75rem 7.5rem}.grid{grid-template-columns:1fr}.stack{grid-template-columns:1fr}header{margin-bottom:.75rem}.card{padding:1rem}#np-row{gap:.75rem}#art-img{width:64px;height:64px}.acc-hdr{padding:.75rem .85rem}.acc-body{padding:.85rem}.action-bar{bottom:.75rem}.action-bar #btn-sp-stop{width:44px}}
 </style>
 </head>
 <body>
@@ -90,8 +41,7 @@ hr{border:none;border-top:1px solid var(--border);margin:1rem 0}
   </div>
 </header>
 
-<!-- Now playing (Spotify only) -->
-<div class="card" id="np-card" style="display:none">
+<div class="card" id="np-card">
   <div class="card-title">Now Playing</div>
   <div id="np-row">
     <img id="art-img" src="" alt="Album art">
@@ -99,55 +49,53 @@ hr{border:none;border-top:1px solid var(--border);margin:1rem 0}
       <div id="track-name">&mdash;</div>
       <div id="track-artists"></div>
       <div id="track-album"></div>
+      <div id="track-account"></div>
     </div>
   </div>
 </div>
 
-<!-- Control cards -->
 <div class="grid">
-
-  <!-- Spotify -->
   <div class="card">
     <div class="card-title">Spotify</div>
     <label for="account-sel">Account</label>
     <select id="account-sel"></select>
-    <div class="flex" style="margin-top:.75rem">
-      <button class="btn btn-success flex1" id="btn-sp-start" onclick="startSpotify()">&#9654; Start</button>
-      <button class="btn btn-ghost" id="btn-sp-stop" onclick="stopDisplay()" style="display:none">&#9632; Stop</button>
-    </div>
+    <div id="profile-status" aria-live="polite"></div>
     <div id="auth-banner">
-      &#9888; Spotify authorisation required.<br>
-      <a id="auth-link" href="#" target="_blank">Open Spotify auth page &#8599;</a>
-      &mdash; approve, then the display will start automatically.
+      Spotify authorisation required.<br>
+      <a id="auth-link" href="#" target="_blank" rel="noopener noreferrer">Open Spotify auth page &#8599;</a>
     </div>
   </div>
 
-  <!-- Upload -->
-  <div class="card">
-    <div class="card-title">Upload Image</div>
-    <div id="drop-zone"
-         onclick="document.getElementById('file-input').click()"
-         ondragover="event.preventDefault();this.classList.add('over')"
-         ondragleave="this.classList.remove('over')"
-         ondrop="handleDrop(event)">
-      <img id="file-preview" src="" alt="">
-      <div id="drop-label">Drop image here<br><small>or click to browse</small></div>
+  <div class="stack">
+    <div class="card">
+      <div class="card-title">Upload Image</div>
+      <div id="drop-zone"
+           onclick="document.getElementById('file-input').click()"
+           ondragover="event.preventDefault();this.classList.add('over')"
+           ondragleave="this.classList.remove('over')"
+           ondrop="handleDrop(event)">
+        <img id="file-preview" src="" alt="Selected image preview">
+        <div id="drop-label">Drop image here<br><small>or click to browse</small></div>
+        <div id="file-meta"></div>
+      </div>
+      <input type="file" id="file-input" style="display:none"
+             accept=".png,.jpg,.jpeg,.bmp,.gif,.webp"
+             onchange="previewFile(this.files[0])">
+      <button class="btn btn-primary btn-block" id="btn-upload"
+              onclick="uploadImage()" disabled>Upload &amp; Display</button>
     </div>
-    <input type="file" id="file-input" style="display:none"
-           accept=".png,.jpg,.jpeg,.bmp,.gif,.webp"
-           onchange="previewFile(this.files[0])">
-    <button class="btn btn-primary btn-block" id="btn-upload"
-            onclick="uploadImage()" disabled>Upload &amp; Display</button>
+    <div class="card">
+      <div class="card-title">Status</div>
+      <p class="hint" id="uptime-text"></p>
+    </div>
   </div>
+</div>
 
-  <!-- Quick actions -->
-  <div class="card">
-    <div class="card-title">Quick Actions</div>
-    <button class="btn btn-danger btn-block" onclick="stopDisplay()">&#9632; Clear Screen</button>
-    <p class="hint" style="margin-top:.75rem" id="uptime-text"></p>
-  </div>
-
-</div><!-- /grid -->
+<div class="action-bar" aria-label="Display actions">
+  <button class="btn btn-success" id="btn-sp-start" onclick="startSpotify()">&#9654; Start Spotify</button>
+  <button class="btn btn-ghost" id="btn-sp-stop" onclick="stopDisplay()" style="display:none">&#9632;</button>
+  <button class="btn btn-danger" onclick="stopDisplay()">&#9632; Clear</button>
+</div>
 
 <!-- ── Settings accordions ────────────────────────────────────────────────── -->
 
@@ -168,7 +116,7 @@ hr{border:none;border-top:1px solid var(--border);margin:1rem 0}
   </label>
   <p class="hint">The redirect URI must also be added in your Spotify app&rsquo;s dashboard under &ldquo;Redirect URIs&rdquo;.</p>
   <label>Poll interval (seconds)
-    <input type="number" id="cfg-sp-poll_interval" min="1" max="60" step="1">
+    <input type="number" id="cfg-sp-poll_interval" min="15" max="300" step="1">
   </label>
   <hr>
   <div class="card-title">Accounts</div>
@@ -206,6 +154,9 @@ hr{border:none;border-top:1px solid var(--border);margin:1rem 0}
   </label>
   <label>Slideshow interval (seconds)
     <input type="number" id="cfg-disp-slideshow_interval" min="1" step="0.5">
+  </label>
+  <label>Image auto-clear (seconds, 0 = off)
+    <input type="number" id="cfg-disp-image_timeout_seconds" min="0" max="86400" step="0.5">
   </label>
   <label>Image transition
     <select id="cfg-disp-transition">
@@ -297,6 +248,44 @@ async function fetchStatus() {
     const dotClass   = {spotify:'purple',  image:'green',  off:''};
     dot.className  = 'dot ' + (dotClass[s.mode] || '');
     text.textContent = modeLabels[s.mode] || s.mode;
+    const spotify = s.spotify || {};
+    const profileStatus = document.getElementById('profile-status');
+    profileStatus.textContent = '';
+    Object.entries(spotify.profiles || {}).forEach(([name, profile]) => {
+      const status = String(profile.status || 'unknown').replace(/_/g, ' ');
+      const row = document.createElement('div');
+      row.className = 'profile-row';
+      const label = document.createElement('div');
+      label.className = 'profile-name';
+      const stateDot = document.createElement('span');
+      stateDot.className = 'profile-state';
+      if (['playing','connected','paused'].includes(profile.status)) stateDot.classList.add('connected');
+      if (['auth_required','forbidden','error'].includes(profile.status)) stateDot.classList.add('error');
+      label.appendChild(stateDot);
+      const text = document.createElement('span');
+      text.textContent = `${name} · ${status}`;
+      label.appendChild(text);
+      row.appendChild(label);
+      if (['auth_required','forbidden','error'].includes(profile.status)) {
+        const connect = document.createElement('button');
+        connect.className = 'btn btn-ghost profile-connect';
+        connect.textContent = 'Reconnect';
+        connect.title = `Reconnect Spotify profile ${name}`;
+        connect.onclick = () => connectSpotify(name);
+        row.appendChild(connect);
+      }
+      profileStatus.appendChild(row);
+    });
+    if (spotify.retry_after > 0) {
+      const cooldown = document.createElement('div');
+      cooldown.className = 'cooldown-status';
+      const cooldownEnds = new Date(Date.now() + spotify.retry_after * 1000);
+      const endTime = cooldownEnds.toLocaleString(undefined, {
+        month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', timeZoneName: 'short'
+      });
+      cooldown.textContent = `Spotify cooldown · ${Math.ceil(spotify.retry_after)}s remaining · ends ${endTime}`;
+      profileStatus.appendChild(cooldown);
+    }
 
     // Now-playing card
     if (s.mode === 'spotify' && s.current_track && s.current_track.name) {
@@ -304,6 +293,7 @@ async function fetchStatus() {
       document.getElementById('track-name').textContent    = s.current_track.name;
       document.getElementById('track-artists').textContent = s.current_track.artists || '';
       document.getElementById('track-album').textContent   = s.current_track.album || '';
+      document.getElementById('track-account').textContent = s.current_track.account || '';
       const art = document.getElementById('art-img');
       if (s.current_track.art_url && art.src !== s.current_track.art_url)
         art.src = s.current_track.art_url;
@@ -313,7 +303,7 @@ async function fetchStatus() {
 
     // Start / stop toggle
     if (s.mode === 'spotify') {
-      btnStart.style.display = 'none';
+      btnStart.style.display = '';
       btnStop.style.display  = '';
     } else {
       btnStart.style.display = '';
@@ -334,24 +324,24 @@ async function loadAccounts() {
     const d = await (await fetch('/api/spotify/accounts')).json();
     const sel = document.getElementById('account-sel');
     sel.innerHTML = '';
-    // "All accounts" option — polls every account (last-changed-wins)
+    // "All accounts" option — most recently observed start/resume wins
     if (d.accounts.length > 1) {
       const all = document.createElement('option');
-      all.value = '__all__'; all.textContent = 'All accounts';
+      all.value = 'all'; all.textContent = 'All accounts';
       sel.appendChild(all);
     }
     (d.accounts.length ? d.accounts : ['default']).forEach(a => {
       const o = document.createElement('option');
       o.value = a; o.textContent = a;
-      if (a === d.default) o.selected = true;
       sel.appendChild(o);
     });
+    sel.value = d.watch || d.default;
   } catch (_) {}
 }
 
 async function startSpotify() {
   const sel = document.getElementById('account-sel');
-  const account = sel.value === '__all__' ? null : sel.value;
+  const account = sel.value;
   const body = account ? {account} : {};
   const r = await fetch('/api/mode/spotify', {
     method: 'POST',
@@ -359,7 +349,24 @@ async function startSpotify() {
     body: JSON.stringify(body),
   });
   const d = await r.json();
+  handleSpotifyResponse(d);
+}
+
+async function connectSpotify(account) {
+  try {
+    const response = await fetch('/api/spotify/connect', {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({account}),
+    });
+    handleSpotifyResponse(await response.json());
+  } catch (_) {
+    showToast('Network error');
+  }
+}
+
+function handleSpotifyResponse(d) {
   if (d.status === 'started') {
+    document.getElementById('auth-banner').style.display = 'none';
     showToast('&#9654; Spotify started');
     setTimeout(fetchStatus, 600);
   } else if (d.status === 'auth_required') {
@@ -368,15 +375,25 @@ async function startSpotify() {
     document.getElementById('auth-link').href = d.auth_url;
     showToast('&#9888; Spotify auth required &mdash; click the link above');
   } else {
-    showToast('&#10007; ' + (d.message || d.error || 'Unknown error'));
+    showToast(esc(d.message || d.error || 'Unknown error'));
   }
 }
 
 async function stopDisplay() {
-  await fetch('/api/mode/off', {method: 'POST'});
-  document.getElementById('auth-banner').style.display = 'none';
-  showToast('&#9632; Display cleared');
-  setTimeout(fetchStatus, 400);
+  try {
+    const response = await fetch('/api/mode/off', {method: 'POST'});
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok || data.ok !== true) {
+      showToast('&#10007; ' + (data.error || 'Could not clear display'));
+      setTimeout(fetchStatus, 400);
+      return;
+    }
+    document.getElementById('auth-banner').style.display = 'none';
+    showToast('&#9632; Display cleared');
+    setTimeout(fetchStatus, 400);
+  } catch (_) {
+    showToast('&#10007; Network error while clearing display');
+  }
 }
 
 // ── Image upload ───────────────────────────────────────────────────────────────
@@ -389,6 +406,16 @@ function previewFile(file) {
     img.src = e.target.result;
     img.style.display = 'block';
     document.getElementById('drop-label').textContent = file.name;
+    const image = new Image();
+    image.onload = () => {
+      const meta = document.getElementById('file-meta');
+      const size = file.size < 1024 * 1024
+        ? `${Math.ceil(file.size / 1024)} KB`
+        : `${(file.size / (1024 * 1024)).toFixed(1)} MB`;
+      meta.textContent = `${image.width} × ${image.height} · ${size}`;
+      meta.style.display = 'block';
+    };
+    image.src = e.target.result;
   };
   reader.readAsDataURL(file);
   document.getElementById('btn-upload').disabled = false;
@@ -434,11 +461,12 @@ async function loadConfig() {
     _v('cfg-sp-client_id',      sp.client_id || '');
     _v('cfg-sp-client_secret',  '\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022');
     _v('cfg-sp-redirect_uri',   sp.redirect_uri || '');
-    _v('cfg-sp-poll_interval',  sp.poll_interval ?? 5);
+    _v('cfg-sp-poll_interval',  Math.max(15, sp.poll_interval ?? 15));
 
     _v('cfg-disp-fit_mode',            d.fit_mode || 'fit');
     _v('cfg-disp-orientation',         String(d.orientation ?? 0));
     _v('cfg-disp-slideshow_interval',  d.slideshow_interval ?? 10);
+    _v('cfg-disp-image_timeout_seconds', d.image_timeout_seconds ?? 30);
     _v('cfg-disp-transition',          d.transition || 'fade');
     _v('cfg-disp-transition_duration', d.transition_duration ?? 0.6);
 
@@ -496,7 +524,7 @@ async function saveSpotifyConfig() {
   const payload = {spotify: {
     client_id:           document.getElementById('cfg-sp-client_id').value.trim(),
     redirect_uri:        document.getElementById('cfg-sp-redirect_uri').value.trim(),
-    poll_interval:       parseFloat(document.getElementById('cfg-sp-poll_interval').value) || 5,
+    poll_interval:       parseFloat(document.getElementById('cfg-sp-poll_interval').value) || 15,
     accounts:            _readAccounts(),
   }};
   if (secret && secret !== '\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022')
@@ -506,11 +534,14 @@ async function saveSpotifyConfig() {
 }
 
 async function saveDisplayConfig() {
+  const timeoutInput = document.getElementById('cfg-disp-image_timeout_seconds');
+  if (!timeoutInput.reportValidity()) return;
   await _postConfig({
     display: {
       fit_mode:            document.getElementById('cfg-disp-fit_mode').value,
       orientation:         parseInt(document.getElementById('cfg-disp-orientation').value, 10) || 0,
       slideshow_interval:  parseFloat(document.getElementById('cfg-disp-slideshow_interval').value) || 10,
+      image_timeout_seconds: timeoutInput.value === '' ? 30 : Number(timeoutInput.value),
       transition:          document.getElementById('cfg-disp-transition').value,
       transition_duration: parseFloat(document.getElementById('cfg-disp-transition_duration').value) || 0.6,
     },

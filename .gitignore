@@ -4,3 +4,6 @@ scripts/ip_changer_notifier_config.yaml
 scripts/raspi_sd_backup_config.yaml
 scripts/SESSION_HANDOFF.txt
 scripts/pihole_sync_config.yaml
+scripts/flipper/wifi_page.html
+.gitignore
+scripts/flipper/*

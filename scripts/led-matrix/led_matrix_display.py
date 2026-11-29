@@ -22,14 +22,20 @@ Development on a non-Pi machine (Tkinter preview window):
 """
 
 import argparse
+import copy
 import io
 import logging
+import math
 import os
 import random
 import re as _re
 import signal
 import sys
+import tempfile
+import threading
 import time
+import json
+from collections import OrderedDict
 from pathlib import Path
 from typing import Optional, Tuple
 
@@ -132,6 +138,7 @@ DEFAULT_CONFIG: dict = {
         'orientation': 0,
         'background': [0, 0, 0],      # RGB pad colour used by fit / center modes
         'slideshow_interval': 10.0,   # Seconds to show each image
+        'image_timeout_seconds': 30.0,
         'loop': True,
         'shuffle': False,
         'transition': 'fade',         # none | fade | slide_left | slide_right | slide_up | slide_down | random
@@ -153,7 +160,9 @@ DEFAULT_CONFIG: dict = {
         'client_id': '',
         'client_secret': '',
         'redirect_uri': 'http://127.0.0.1:8888/callback',
-        'poll_interval': 5.0,         # Seconds between Spotify API polls
+        'poll_interval': 15.0,
+        'idle_poll_interval': 30.0,
+        'backoff_path': '',
         'clear_on_stop': True,        # Clear screen when nothing is playing
         'clear_delay': 60.0,          # Seconds of inactivity before clearing
         # Named accounts — each gets its own token cache so you can switch
@@ -183,10 +192,56 @@ def _deep_merge(base: dict, override: dict) -> dict:
 
 def load_config(path: Optional[str]) -> dict:
     if not path:
-        return dict(DEFAULT_CONFIG)
+        return copy.deepcopy(DEFAULT_CONFIG)
     with open(path) as fh:
         user_cfg = yaml.safe_load(fh) or {}
-    return _deep_merge(DEFAULT_CONFIG, user_cfg)
+    if not isinstance(user_cfg, dict):
+        raise ValueError('Configuration must be a YAML mapping')
+    cfg = _deep_merge(DEFAULT_CONFIG, user_cfg)
+    validate_config(cfg)
+    if not cfg['spotify'].get('backoff_path'):
+        parent = Path(path).resolve().parent
+        cfg['spotify']['backoff_path'] = ('/var/lib/led-matrix/spotify_backoff.json'
+                                         if str(parent) == '/etc/led-matrix'
+                                         else str(parent / '.spotify_backoff.json'))
+    return cfg
+
+
+def validate_config(cfg):
+    if any(not isinstance(cfg.get(section), dict) for section in ('matrix', 'display', 'spotify')):
+        raise ValueError('matrix, display and spotify must be mappings')
+    timeout = cfg['display'].get('image_timeout_seconds', 30)
+    if (isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or
+            not math.isfinite(timeout) or not 0 <= timeout <= 86400):
+        raise ValueError('display.image_timeout_seconds must be a finite number between 0 and 86400')
+    sp_cfg = cfg['spotify']
+    for key, minimum in (('poll_interval', 1), ('idle_poll_interval', 1), ('clear_delay', 0)):
+        value = sp_cfg.get(key, DEFAULT_CONFIG['spotify'][key])
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value < minimum:
+            raise ValueError(f'spotify.{key} must be a finite number >= {minimum}')
+    accounts = sp_cfg.get('accounts', {})
+    if not isinstance(accounts, dict):
+        raise ValueError('spotify.accounts must be a mapping')
+    caches = set()
+    for name, account in accounts.items():
+        if (not isinstance(name, str) or not name.strip() or name in ('all', '__all__') or
+                not isinstance(account, dict)):
+            raise ValueError('Account names must be nonempty and cannot be all or __all__')
+        cache = account.get('cache_path', f'.spotify_token_{name}')
+        if not isinstance(cache, str) or not cache.strip():
+            raise ValueError('Each profile needs a token cache path')
+        resolved = str(Path(cache).expanduser().resolve())
+        if resolved in caches:
+            raise ValueError('Spotify profiles must use different token cache paths')
+        caches.add(resolved)
+    for key in ('client_id', 'client_secret', 'redirect_uri', 'backoff_path'):
+        if not isinstance(sp_cfg.get(key, ''), str):
+            raise ValueError(f'spotify.{key} must be a string')
+    watch = sp_cfg.get('watch_account') or 'all'
+    if not isinstance(watch, str) or watch != 'all' and watch not in accounts:
+        raise ValueError('watch_account must name a configured profile or all')
+    if accounts and sp_cfg.get('default_account') not in accounts:
+        raise ValueError('default_account must name a configured profile')
 
 
 def _normalize_orientation(value) -> int:
@@ -733,13 +788,14 @@ class SpotifyPoller:
             scope=self._SCOPE,
             cache_path=cache_path,
             open_browser=False,
+            requests_timeout=10,
         )
         # Trigger auth flow now so any interactive prompt happens at startup.
         # If a valid cached token exists it is used silently.
         # On first run: copy the printed URL into any browser, approve,
         # then paste the FULL redirect URL (http://127.0.0.1:8888/callback?code=…)
         # back into this terminal — even if the browser shows "can't reach this page".
-        cached = auth.get_cached_token()
+        cached = auth.cache_handler.get_cached_token()
         if not cached:
             auth_url = auth.get_authorize_url()
             print(
@@ -762,6 +818,7 @@ class SpotifyPoller:
             requests_session=False,
             retries=0,
             status_retries=0,
+            requests_timeout=10,
         )
         self._last_id: Optional[str] = None
         self._last_change_time: float = 0.0
@@ -855,17 +912,20 @@ class SpotifyPoller:
         Prefers the smallest image that is at least 64 px wide to save bandwidth.
         """
         # Regular tracks → album images
-        images: list = item.get('album', {}).get('images', [])
+        images: list = (item.get('album') or {}).get('images') or []
         # Podcast episodes → episode images, then show images
         if not images:
-            images = item.get('images', [])
+            images = item.get('images') or []
         if not images:
-            images = item.get('show', {}).get('images', [])
+            images = (item.get('show') or {}).get('images') or []
         if not images:
             return None
 
-        candidates = [i for i in images if i.get('width', 0) >= 64]
-        chosen = (candidates[-1] if candidates else images[-1])
+        images = [image for image in images if image.get('url')]
+        if not images:
+            return None
+        candidates = [image for image in images if (image.get('width') or 0) >= 64]
+        chosen = min(candidates, key=lambda image: image['width']) if candidates else images[-1]
         return chosen['url']
 
     @staticmethod
@@ -880,79 +940,231 @@ class SpotifyPoller:
             return None
 
 
+def atomic_write(path: str, text: str):
+    destination = Path(path)
+    descriptor, temporary = tempfile.mkstemp(dir=str(destination.parent), prefix='.led-matrix-')
+    try:
+        with os.fdopen(descriptor, 'w') as stream:
+            stream.write(text)
+            stream.flush()
+            os.fsync(stream.fileno())
+        if destination.exists():
+            metadata = destination.stat()
+            os.chmod(temporary, metadata.st_mode & 0o777)
+            if os.geteuid() == 0:
+                os.chown(temporary, metadata.st_uid, metadata.st_gid)
+        os.replace(temporary, destination)
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
+
+
+class SpotifyBackoff:
+    def __init__(self, path: str = '', clock=None, wall_clock=None):
+        self.path = path
+        self.clock = clock or time.monotonic
+        self.wall_clock = wall_clock or time.time
+        self.until = 0.0
+        self.failures = 0
+        if path:
+            try:
+                saved = json.loads(Path(path).read_text())
+                remaining = float(saved['retry_at']) - self.wall_clock()
+                if math.isfinite(remaining) and remaining > 0:
+                    self.until = self.clock() + remaining
+            except FileNotFoundError:
+                pass
+            except (OSError, ValueError, KeyError, TypeError):
+                log.warning('Could not restore Spotify cooldown')
+
+    def remaining(self):
+        return max(0.0, self.until - self.clock())
+
+    def defer(self, seconds):
+        self.until = max(self.until, self.clock() + seconds)
+        if self.path:
+            try:
+                atomic_write(self.path, json.dumps({'retry_at': self.wall_clock() + self.remaining()}))
+            except OSError:
+                log.warning('Could not persist Spotify cooldown')
+
+
+class SpotifyPlayback:
+    def __init__(self, clients: dict, cfg: dict, backoff=None, clock=None, fetch=None):
+        self.clients = clients
+        self.cfg = cfg
+        self.clock = clock or time.monotonic
+        self.backoff = backoff or SpotifyBackoff(cfg['spotify'].get('backoff_path', ''), clock=self.clock)
+        self.fetch = fetch or SpotifyPoller._fetch
+        self.states = {
+            name: {'status': 'unknown', 'playing': None, 'track': {}, 'started': 0.0,
+                   'next_poll': self.clock() + index, 'failures': 0, 'seen': False}
+            for index, name in enumerate(sorted(clients))
+        }
+        self.artwork = OrderedDict()
+        self.art_failures = {}
+        self.next_request = 0.0
+        self.selected = None
+
+    def _poll(self, name):
+        state = self.states[name]
+        now = self.clock()
+        try:
+            result = self.clients[name].currently_playing(additional_types='track,episode')
+            playing = bool(result and result.get('is_playing'))
+            if playing and state['seen'] and state['playing'] is False:
+                state['started'] = now
+            state['playing'] = playing
+            state['seen'] = True
+            state['failures'] = 0
+            state['status'] = 'playing' if playing else 'paused'
+            state['checked_at'] = self.clock()
+            item = (result or {}).get('item') or {}
+            state['track'] = {
+                'name': item.get('name', ''),
+                'artists': ', '.join(artist.get('name', '') for artist in item.get('artists', []))
+                           or (item.get('show') or {}).get('name', ''),
+                'album': (item.get('album') or {}).get('name', ''),
+                'art_url': SpotifyPoller._pick_art_url(item),
+                'account': name,
+                'uri': item.get('uri') or item.get('id', ''),
+                'type': item.get('type', (result or {}).get('currently_playing_type', 'unknown')),
+            }
+            sp_cfg = self.cfg['spotify']
+            interval = max(15.0, float(sp_cfg.get('poll_interval', 15)))
+            if not playing:
+                interval = max(30.0, interval, float(sp_cfg.get('idle_poll_interval', 30)))
+            state['next_poll'] = self.clock() + interval
+        except Exception as exc:
+            state['failures'] += 1
+            state['status'] = 'error'
+            http_status = getattr(exc, 'http_status', None)
+            text = str(exc).lower()
+            if http_status in (401, 403) or 'invalid_grant' in text:
+                state['status'] = 'forbidden' if http_status == 403 else 'auth_required'
+                state['playing'] = None
+                state['next_poll'] = float('inf')
+                log.warning('Spotify profile %s requires attention (%s)', name, state['status'])
+            elif http_status == 429:
+                self.backoff.failures += 1
+                headers = getattr(exc, 'headers', None) or {}
+                try:
+                    retry = float(headers.get('Retry-After') or headers.get('retry-after') or 0)
+                    if not math.isfinite(retry) or retry < 0:
+                        retry = 0
+                except (TypeError, ValueError):
+                    retry = 0
+                quota = getattr(exc, 'reason', '') == 'QUOTA_EXCEEDED'
+                fallback = min(3600, 60 * 2 ** min(self.backoff.failures - 1, 6))
+                delay = max(retry, 3600 if quota else fallback) + random.uniform(1, 3)
+                self.backoff.defer(delay)
+                log.warning('Spotify %s: all profiles cooling down for %.0fs',
+                            'quota exhausted' if quota else 'rate limited', delay)
+            else:
+                state['next_poll'] = self.clock() + min(900, 15 * 2 ** min(state['failures'] - 1, 6))
+                log.warning('Spotify request failed for %s; retrying with backoff', name)
+        finally:
+            self.next_request = self.clock() + 1.0
+
+    def step(self, stop_event):
+        if stop_event.is_set():
+            return None, None
+        now = self.clock()
+        if not self.backoff.remaining() and now >= self.next_request:
+            due = [name for name, state in self.states.items() if state['next_poll'] <= now]
+            if due:
+                self._poll(min(due, key=lambda name: (self.states[name]['next_poll'], name)))
+        if stop_event.is_set():
+            return None, None
+        candidates = [name for name, state in self.states.items() if state['playing'] is True]
+        preferred = self.cfg['spotify'].get('default_account')
+        self.selected = max(candidates, key=lambda name: (
+            self.states[name]['started'], name == preferred, name
+        )) if candidates else None
+        if self.selected is None:
+            return None, None
+        track = self.states[self.selected]['track']
+        url = track.get('art_url')
+        art = self.artwork.get(url)
+        failures, retry_at = self.art_failures.get(url, (0, 0))
+        if url and art is None and self.clock() >= retry_at:
+            art = self.fetch(url)
+            if art is not None:
+                self.artwork[url] = art
+                self.art_failures.pop(url, None)
+                while len(self.artwork) > 32:
+                    self.artwork.popitem(last=False)
+            else:
+                self.art_failures[url] = (failures + 1, self.clock() + min(300, 15 * 2 ** min(failures, 5)))
+                if len(self.art_failures) > 32:
+                    self.art_failures.pop(next(iter(self.art_failures)))
+        if art is not None:
+            self.artwork.move_to_end(url)
+        return track, art
+
+    def status(self):
+        now = self.clock()
+        return {
+            'watching': list(self.clients),
+            'selected': self.selected,
+            'retry_after': round(self.backoff.remaining(), 1),
+            'profiles': {
+                name: {'status': ('stale' if state['status'] == 'playing' and
+                                 now - state.get('checked_at', now) > 90 else state['status']),
+                       'is_playing': state['playing']}
+                for name, state in self.states.items()
+            },
+        }
+
+
+def run_spotify_playback(display, cfg, engine, stop_event, on_update=None, config_provider=None):
+    previous_source = None
+    previous_fitted = None
+    last_playing = engine.clock()
+    cleared = False
+    while display.running and not stop_event.is_set():
+        current_cfg = config_provider() if config_provider else cfg
+        engine.cfg = current_cfg
+        track, art = engine.step(stop_event)
+        if stop_event.is_set():
+            break
+        if on_update:
+            on_update(track)
+        if track is not None:
+            last_playing = engine.clock()
+            if art is not None and (art is not previous_source or cleared):
+                fitted = _fit(art, display, current_cfg)
+                settings = _transition_cfg(current_cfg)
+                apply_transition(display, previous_fitted, fitted, stop_event=stop_event,
+                                 transition=settings['transition'],
+                                 duration=settings['transition_duration'], fps=settings['transition_fps'])
+                previous_source, previous_fitted = art, fitted
+                cleared = False
+            elif art is None and not cleared:
+                display.clear()
+                previous_source = previous_fitted = None
+                cleared = True
+        else:
+            known_idle = all(state['playing'] is False for state in engine.states.values())
+            sp_cfg = current_cfg['spotify']
+            if (known_idle and sp_cfg.get('clear_on_stop', True) and not cleared and
+                    engine.clock() - last_playing >= float(sp_cfg.get('clear_delay', 60))):
+                display.clear()
+                previous_source = previous_fitted = None
+                cleared = True
+        stop_event.wait(1.0)
+
+
 def mode_spotify(display: MatrixDisplay, cfg: dict, account: Optional[str] = None,
                  stop_event=None):
-    """Poll Spotify and update the display whenever the track changes.
-
-    Single account: pass --account NAME, or let it use spotify.default_account.
-    All accounts:   omit --account when multiple accounts are defined;
-                    whichever account changed tracks most recently wins.
-    """
-    sp_cfg = cfg['spotify']
-    interval = float(sp_cfg['poll_interval'])
-    all_accounts = sp_cfg.get('accounts', {})
-
-    if account:
-        pollers = [SpotifyPoller(cfg, account=account)]
-        log.info("Spotify mode (account: %s) — polling every %.1fs.", account, interval)
-    else:
-        watch = sp_cfg.get('watch_account', 'all')
-        if watch and watch != 'all' and watch in all_accounts:
-            pollers = [SpotifyPoller(cfg, account=watch)]
-            log.info("Spotify mode (account: %s) — polling every %.1fs.", watch, interval)
-        elif len(all_accounts) > 1:
-            pollers = [SpotifyPoller(cfg, account=name) for name in all_accounts]
-            log.info(
-                "Spotify mode (%d accounts, last-changed-wins) — polling every %.1fs.",
-                len(pollers), interval,
-            )
-        else:
-            pollers = [SpotifyPoller(cfg)]
-            log.info("Spotify mode — polling every %.1fs.", interval)
-
-    clear_on_stop = bool(sp_cfg.get('clear_on_stop', True))
-    clear_delay   = float(sp_cfg.get('clear_delay', 60.0))
-    t = _transition_cfg(cfg)
-
-    log.info("Press Ctrl+C to exit.")
-
-    last_playing_at: float = time.monotonic()
-    screen_cleared: bool = False
-    prev_art: Optional[Image.Image] = None
-
-    while display.running and not (stop_event and stop_event.is_set()):
-        any_changed = False
-        any_playing = False
-        for poller in pollers:
-            if poller.get_current_art() is not None:
-                any_changed = True
-            if poller._is_playing:
-                any_playing = True
-
-        if any_changed:
-            # Show art from whichever account changed most recently
-            winner = max(pollers, key=lambda p: p.last_change_time)
-            if winner.current_art is not None:
-                new_fitted = _fit(winner.current_art, display, cfg)
-                apply_transition(
-                    display, prev_art, new_fitted,
-                    transition=t['transition'],
-                    duration=t['transition_duration'],
-                    fps=t['transition_fps'],
-                    stop_event=stop_event,
-                )
-                prev_art = new_fitted
-
-        if any_playing:
-            last_playing_at = time.monotonic()
-            screen_cleared = False
-        elif clear_on_stop and not screen_cleared:
-            if time.monotonic() - last_playing_at >= clear_delay:
-                log.info("Nothing playing for %.0fs — clearing screen", clear_delay)
-                display.clear()
-                screen_cleared = True
-
-        time.sleep(interval)
+    watch = account or cfg['spotify'].get('watch_account') or 'all'
+    accounts = cfg['spotify'].get('accounts', {})
+    names = list(accounts) if watch == 'all' else [watch]
+    if not names:
+        raise ValueError('No Spotify accounts configured')
+    pollers = {name: SpotifyPoller(cfg, account=name) for name in names}
+    engine = SpotifyPlayback({name: poller.sp for name, poller in pollers.items()}, cfg)
+    run_spotify_playback(display, cfg, engine, stop_event or threading.Event())
 
 
 # ── CLI ────────────────────────────────────────────────────────────────────────

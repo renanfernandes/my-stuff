@@ -151,12 +151,18 @@ fi
 # ── Optional: install systemd service ────────────────────────────────────────
 if [[ "$INSTALL_SERVICE" == true ]]; then
     info "Installing systemd service on the Pi …"
-    ssh -t "${PI_USER}@${PI_HOST}" "sudo mkdir -p '${APP_DEST}' '${CFG_DEST}' '${STATE_DEST}' && sudo rsync -a --delete --exclude='.spotify_token_*' --exclude='*.token' '${REMOTE_STAGE}/' '${APP_DEST}/' && sudo rm -f '${APP_DEST}/led_matrix_display_config.yaml' && if [[ ! -f '${RUNTIME_CONFIG}' ]]; then if [[ -f '${STATE_DEST}/led_matrix_display_config.yaml' ]]; then sudo cp '${STATE_DEST}/led_matrix_display_config.yaml' '${RUNTIME_CONFIG}'; elif [[ -f '${APP_DEST}/led_matrix_display_config.yaml' ]]; then sudo cp '${APP_DEST}/led_matrix_display_config.yaml' '${RUNTIME_CONFIG}'; fi; fi && sudo chown -R root:root '${APP_DEST}' '${CFG_DEST}' && sudo find '${APP_DEST}' -type d -exec chmod 755 {} \\; && sudo find '${APP_DEST}' -type f -exec chmod 644 {} \\; && sudo chmod 755 '${APP_DEST}' '${CFG_DEST}' && sudo chown root:daemon '${RUNTIME_CONFIG}' >/dev/null 2>&1 || true && sudo chmod 664 '${RUNTIME_CONFIG}' >/dev/null 2>&1 || true && sudo find '${CFG_DEST}' -name 'spotify_token_*' -exec sudo chown root:daemon {} \\; -exec sudo chmod 664 {} \\; && sudo chown -R root:daemon '${STATE_DEST}' && sudo chmod 775 '${STATE_DEST}' && sudo systemctl disable --now led-matrix-web >/dev/null 2>&1 || true && sudo rm -f /etc/systemd/system/led-matrix-web.service && sudo rm -rf '${LEGACY_APP_DEST}' && sudo cp '${APP_DEST}/service_files/led-matrix-web.service' /etc/systemd/system/led-matrix-web.service && sudo systemctl daemon-reload && sudo systemctl enable led-matrix-web && sudo systemctl restart led-matrix-web && echo '  ✓ Service installed and started (root mode).' && echo '  ✓ Legacy service file removed and legacy home install cleaned.' && sudo systemctl status led-matrix-web --no-pager -l | head -20"
+    ssh -t -o ConnectTimeout=10 "${PI_USER}@${PI_HOST}" \
+        "sudo bash '${REMOTE_STAGE}/service_files/install-led-matrix.sh' '${REMOTE_STAGE}' '${APP_DEST}' '${CFG_DEST}' '${STATE_DEST}'"
 fi
 
 # ── Done ──────────────────────────────────────────────────────────────────────
 echo ""
-info "Deploy complete!"
+if [[ "$INSTALL_SERVICE" == true ]]; then
+    info "Deployment complete — service installed and restarted."
+else
+    info "Staging complete — the running service has NOT been updated."
+    echo "  To install and restart, run: ./deploy_led_matrix.sh --service"
+fi
 echo ""
 echo "  SSH into the Pi:  ssh ${PI_USER}@${PI_HOST}"
 echo "  Stage dir:        ${REMOTE_STAGE}"
